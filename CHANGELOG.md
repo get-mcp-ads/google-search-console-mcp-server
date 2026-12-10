@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.0 - 2026-12-10 - Generative AI performance scope
+- Add `scope` (`overall` or `generativeAi`) to `gsc_query_search_analytics`, `gsc_find_losses_gains` and `gsc_validate_query`. The generative AI scope reads clicks, impressions and CTR inside AI Overviews and AI Mode, as one total.
+- Refuse the generative AI scope before calling Google for search types other than web and Discover, for the `query` and `searchAppearance` dimensions and filters, for ranges that end before 2026-05-18, and for position sorts. Position is dropped from its results with a warning.
+- `gsc_find_losses_gains` refuses a generative AI comparison whose previous period starts before 2026-05-18, since every row would read as a gain.
+- A missing average position now reads as `null` instead of `0`, including Discover in `gsc_compare_search_types`.
+- Add the `ai-overviews-visibility` recipe and document the scope in `gsc://compatibility`.
+- API errors name Google's reason code, such as `backendError`. Google's message text is still never read or logged.
+- Renew the access token once and retry when Google answers 401, including when a static `GSC_ACCESS_TOKEN` is refused and refresh credentials are set. Renew it five minutes before expiry instead of one.
+
 ## 2.1.2 - 2026-11-08 - Maintainer metadata update
 - List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
 - No change to tools, parameters, descriptions or runtime behaviour.

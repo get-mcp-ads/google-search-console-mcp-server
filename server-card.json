@@ -2,7 +2,7 @@
   "serverInfo": {
     "name": "@getmcpads/google-search-console-mcp-server",
     "title": "Google Search Console MCP server: 20 read tools, no write tools.",
-    "version": "2.1.2",
+    "version": "2.2.0",
     "websiteUrl": "https://www.getmcpads.com/tools/search-console",
     "icons": [
       {
@@ -190,7 +190,7 @@
     {
       "name": "gsc_query_search_analytics",
       "title": "gsc query search analytics",
-      "description": "Query Google Search Console Search Analytics. Returns clicks, impressions, CTR, and average position for queries, pages, countries, devices, dates, and search appearances.\nUse gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for available fields and rules.",
+      "description": "Search Console Search Analytics: clicks, impressions, CTR and average position by query, page, country, device, date or search appearance.\nFields and rules: gsc://metrics, gsc://dimensions, gsc://filters, gsc://compatibility.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -259,6 +259,14 @@
               "news",
               "discover",
               "googleNews"
+            ]
+          },
+          "scope": {
+            "description": "generativeAi: AI Overviews and AI Mode only",
+            "type": "string",
+            "enum": [
+              "overall",
+              "generativeAi"
             ]
           },
           "dataState": {
@@ -347,13 +355,13 @@
             "maximum": 25000
           },
           "startRow": {
-            "description": "Optional 0-based row offset for explicit pagination.",
+            "description": "0-based row offset.",
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
           },
           "autoPaginate": {
-            "description": "When true, omit rowLimit so the GSC client auto-paginates until exhaustion.",
+            "description": "When true, ignore limit and fetch pages until exhaustion.",
             "default": false,
             "type": "boolean"
           }
@@ -1654,6 +1662,14 @@
               "googleNews"
             ]
           },
+          "scope": {
+            "description": "generativeAi: AI Overviews and AI Mode only",
+            "type": "string",
+            "enum": [
+              "overall",
+              "generativeAi"
+            ]
+          },
           "datePreset": {
             "description": "Named reporting period. Use the custom date range when you need exact start and end dates.",
             "default": "last28days",
@@ -2099,6 +2115,14 @@
               "news",
               "discover",
               "googleNews"
+            ]
+          },
+          "scope": {
+            "description": "generativeAi: AI Overviews and AI Mode only",
+            "type": "string",
+            "enum": [
+              "overall",
+              "generativeAi"
             ]
           },
           "dateRange": {

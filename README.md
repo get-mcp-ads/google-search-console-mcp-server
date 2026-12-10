@@ -29,15 +29,21 @@ Run locally with your own platform credentials and a client that supports stdio 
 ## What's new
 
 <!-- release-history:start -->
-**[v2.1.2: Maintainer metadata update](https://github.com/get-mcp-ads/google-search-console-mcp-server/releases/tag/v2.1.2) · November 8, 2026**
+**[v2.2.0: Generative AI performance scope](https://github.com/get-mcp-ads/google-search-console-mcp-server/releases/tag/v2.2.0) · December 10, 2026**
 
-- List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
-- No change to tools, parameters, descriptions or runtime behaviour.
+- Add `scope` (`overall` or `generativeAi`) to `gsc_query_search_analytics`, `gsc_find_losses_gains` and `gsc_validate_query`. The generative AI scope reads clicks, impressions and CTR inside AI Overviews and AI Mode, as one total.
+- Refuse the generative AI scope before calling Google for search types other than web and Discover, for the `query` and `searchAppearance` dimensions and filters, for ranges that end before 2026-05-18, and for position sorts. Position is dropped from its results with a warning.
+- `gsc_find_losses_gains` refuses a generative AI comparison whose previous period starts before 2026-05-18, since every row would read as a gain.
+- A missing average position now reads as `null` instead of `0`, including Discover in `gsc_compare_search_types`.
+- Add the `ai-overviews-visibility` recipe and document the scope in `gsc://compatibility`.
+- API errors name Google's reason code, such as `backendError`. Google's message text is still never read or logged.
+- Renew the access token once and retry when Google answers 401, including when a static `GSC_ACCESS_TOKEN` is refused and refresh credentials are set. Renew it five minutes before expiry instead of one.
 
 **Earlier releases**
 
 | Version | Date | Highlights |
 | --- | --- | --- |
+| 2.1.2 | November 8, 2026 | Maintainer metadata update |
 | 2.1.1 | October 26, 2026 | Zod 4 security update |
 | 2.1.0 | October 23, 2026 | Site allowlist and revoked-token handling |
 | 2.0.1 | September 23, 2026 | Public repository restored |
@@ -63,7 +69,7 @@ This release makes no breaking change to the configuration. One change is announ
 This is a GitHub source release. npm and MCP Registry versions are published separately. The commands below select this exact version; unpinned `npx` examples later in this document select the version currently available on npm.
 
 ```bash
-git clone --branch v2.1.2 --depth 1 https://github.com/get-mcp-ads/google-search-console-mcp-server.git
+git clone --branch v2.2.0 --depth 1 https://github.com/get-mcp-ads/google-search-console-mcp-server.git
 cd google-search-console-mcp-server
 npm ci
 npm run build
@@ -79,7 +85,7 @@ Configure your MCP client to run `node` with the absolute path to `dist/cli.js` 
 |---|---|
 | **20 read tools** | Search Analytics, sites, sitemaps, URL Inspection, and analyses built on top of them |
 | **SEO analyses, not just an API wrapper** | Cannibalisation detection, query clustering, wins and losses between periods, indexation watchlists, large-site sampling plans |
-| **7 resources** | Live catalogues the model can read: metrics, dimensions, filters, compatibility rules, 8 workflow recipes, read-only playbooks |
+| **7 resources** | Live catalogues the model can read: metrics, dimensions, filters, compatibility rules, 9 workflow recipes, read-only playbooks |
 | **Quota guardrails** | Every URL Inspection call is capped at 10 URLs, so one exploratory question cannot burn a day of quota |
 | **No writes at all** | Not a flag, a property of the code. See below |
 
@@ -122,6 +128,10 @@ Two other limits worth carrying in your head:
 
 - **Roughly 16 months of history.** Anything older is gone, not slow.
 - **Data settles over about three days.** `gsc_get_data_freshness` tells you what is final.
+- **AI Overviews and AI Mode are one total.** `scope: "generativeAi"` on
+  `gsc_query_search_analytics`, `gsc_find_losses_gains` and `gsc_validate_query` reads them,
+  for web and Discover, from May 18, 2026, by date, page, country or device. Google returns no
+  position for this scope and refuses query and search appearance breakdowns.
 
 ---
 
@@ -294,7 +304,7 @@ Every tool is listed below. See [server-card.json](server-card.json) for complet
 | `gsc://dimensions` | The 7 dimensions and where they are valid |
 | `gsc://filters` | The 5 filter operators and their accepted values |
 | `gsc://compatibility` | Which dimensions work with which search types and data states |
-| `gsc://recipes` | 8 step-by-step workflows |
+| `gsc://recipes` | 9 step-by-step workflows |
 | `gsc://p2-readonly-playbooks` | Monitoring playbooks and their invariants |
 
 </details>
@@ -304,6 +314,10 @@ Every tool is listed below. See [server-card.json](server-card.json) for complet
 ## Security
 
 - **The client secret and refresh token are never logged**, at any log level, or written to disk.
+- **The access token is cached in memory** until five minutes before expiry. When Google answers
+  401, the token is renewed once from the refresh credentials and the request is sent again.
+- **Provider errors stay short.** An error names Google's reason code, such as `backendError`,
+  and never repeats Google's message text, which can echo the request.
 - **A revoked refresh token is reported once.** When Google answers `invalid_grant`, every
   later call returns the same message with the steps to authorize again, and the server stops
   asking Google for a token until it restarts.
