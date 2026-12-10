@@ -99,3 +99,35 @@ test("every tool of the process meets a revoked token once", async () => {
     stub.restore();
   }
 });
+
+test("a refused static access token falls back to the refresh credentials once", async () => {
+  let tokens = 0;
+  const seen = [];
+  const stub = stubFetch((url, init) => {
+    if (url.includes("oauth2")) {
+      tokens += 1;
+      return json({ access_token: "fresh", expires_in: 3600 });
+    }
+    seen.push(init.headers.Authorization);
+    if (init.headers.Authorization === "Bearer static") return json({ error: { status: "UNAUTHENTICATED" } }, 401);
+    return json({ siteEntry: [{ siteUrl: "sc-domain:example.com", permissionLevel: "siteOwner" }] });
+  });
+  const originalError = console.error;
+  console.error = () => undefined;
+  const server = createServer({ ...credentials, accessToken: "static", logLevel: "error" });
+  const client = new Client({ name: "oauth-test", version: "1" });
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(a);
+  await client.connect(b);
+  try {
+    const result = await client.callTool({ name: "gsc_list_sites", arguments: {} });
+    assert.notEqual(result.isError, true, result.content[0].text);
+    assert.deepEqual(seen, ["Bearer static", "Bearer fresh"]);
+    assert.equal(tokens, 1);
+  } finally {
+    console.error = originalError;
+    await client.close();
+    await server.close();
+    stub.restore();
+  }
+});

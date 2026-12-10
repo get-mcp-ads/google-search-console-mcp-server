@@ -11,7 +11,7 @@ import { GSCClient } from "./gscClient.js";
 import { GoogleTokenSource } from "../../core/google-oauth.js";
 import { planGSCQuery } from "./queryPlanner.js";
 import { enrichWithCalculatedMetrics } from "./calculatedMetrics.js";
-import { validateGSCQuerySelection } from "./compatibilityRules.js";
+import { GENERATIVE_AI_DATA_START_DATE, validateGSCQuerySelection } from "./compatibilityRules.js";
 import type { GSCDatePreset, GSCDimensionKey, GSCInspectUrlResponse, GSCSearchAnalyticsRow, GSCSearchType, GSCSitemap } from "./types.js";
 import { flattenSearchAnalyticsResponse, GSC_OAUTH_SCOPE, resolveDatePreset } from "./types.js";
 
@@ -55,6 +55,7 @@ type SamplingBucket = {
 const siteUrlSchema = z.string().optional().describe("Search Console property URL, e.g. https://example.com/ or sc-domain:example.com. Uses GSC_SITE_URL when omitted.");
 const datePresetSchema = z.enum(["today", "yesterday", "last7days", "last28days", "last3months", "last6months", "last12months", "last16months"]);
 const searchTypeSchema = z.enum(["web", "image", "video", "news", "discover", "googleNews"]);
+const scopeSchema = z.enum(["overall", "generativeAi"]).optional().describe("generativeAi: AI Overviews and AI Mode only");
 const dataStateSchema = z.enum(["final", "all", "hourly_all"]);
 const aggregationTypeSchema = z.enum(["auto", "byPage", "byProperty", "byNewsShowcasePanel"]);
 export const CompareSearchTypesSchema = z.array(searchTypeSchema).min(1).max(6).refine(items => new Set(items).size === items.length, "searchTypes must be unique");
@@ -153,7 +154,7 @@ function ok(data: unknown) {
 }
 
 class AuthenticatedGSCClient {
-  private readonly staticTokenExpiresAt: number;
+  private staticTokenExpiresAt: number;
   /**
    * One source for the process, so a refused refresh token is detected once:
    * after `invalid_grant` every call gets the same re-authorization message and
@@ -183,7 +184,19 @@ class AuthenticatedGSCClient {
   }
 
   async get(): Promise<GSCClient> {
-    return new GSCClient(await this.ensureAccessToken(), this.config.allowedSiteUrls);
+    return new GSCClient(
+      await this.ensureAccessToken(),
+      this.config.allowedSiteUrls,
+      this.tokenSource ? () => this.renew() : undefined,
+    );
+  }
+
+  /** After a 401 the token in use was refused: the refresh credentials provide a new one. */
+  private async renew(): Promise<string> {
+    if (!this.tokenSource) throw new Error("No refresh credentials to renew the GSC access token.");
+    this.staticTokenExpiresAt = 0;
+    this.tokenSource.invalidate();
+    return this.tokenSource.getAccessToken();
   }
 }
 
@@ -277,20 +290,22 @@ function rowMetrics(row: GSCSearchAnalyticsRow | undefined) {
     clicks: roundMetric(row.clicks, 0),
     impressions: roundMetric(row.impressions, 0),
     ctr: roundMetric(row.ctr * 100),
-    position: roundMetric(row.position),
+    position: typeof row.position === "number" ? roundMetric(row.position) : null,
   };
 }
 
-function summarizeRows(rows: GSCSearchAnalyticsRow[]) {
+function summarizeRows(rows: GSCSearchAnalyticsRow[], positionAvailable = true) {
   const clicks = rows.reduce((sum, row) => sum + row.clicks, 0);
   const impressions = rows.reduce((sum, row) => sum + row.impressions, 0);
-  const weightedPosition = rows.reduce((sum, row) => sum + row.position * row.impressions, 0);
+  const positioned = rows.filter((row) => typeof row.position === "number");
+  const positionedImpressions = positioned.reduce((sum, row) => sum + row.impressions, 0);
+  const weightedPosition = positioned.reduce((sum, row) => sum + (row.position ?? 0) * row.impressions, 0);
 
   return {
     clicks: roundMetric(clicks, 0),
     impressions: roundMetric(impressions, 0),
     ctr: impressions > 0 ? roundMetric((clicks / impressions) * 100) : 0,
-    position: impressions > 0 ? roundMetric(weightedPosition / impressions) : 0,
+    position: !positionAvailable || (positioned.length === 0 && rows.length > 0) ? null : positionedImpressions > 0 ? roundMetric(weightedPosition / positionedImpressions) : 0,
   };
 }
 
@@ -415,14 +430,14 @@ function createMetricBucket(): MetricBucket {
 function addQueryToBucket(bucket: MetricBucket, query: string, row: GSCSearchAnalyticsRow): void {
   bucket.clicks += row.clicks;
   bucket.impressions += row.impressions;
-  bucket.weightedPosition += row.position * row.impressions;
+  bucket.weightedPosition += (row.position ?? 0) * row.impressions;
   bucket.queryCount += 1;
   bucket.topQueries.push({
     query,
     clicks: roundMetric(row.clicks, 0),
     impressions: roundMetric(row.impressions, 0),
     ctr: roundMetric(row.ctr * 100),
-    position: roundMetric(row.position),
+    position: roundMetric(row.position ?? 0),
   });
 }
 
@@ -780,8 +795,8 @@ export function registerGSCTools(server: McpServer, config: GSCConfig): void {
 
   server.tool(
     "gsc_query_search_analytics",
-    `Query Google Search Console Search Analytics. Returns clicks, impressions, CTR, and average position for queries, pages, countries, devices, dates, and search appearances.
-Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for available fields and rules.`,
+    `Search Console Search Analytics: clicks, impressions, CTR and average position by query, page, country, device, date or search appearance.
+Fields and rules: gsc://metrics, gsc://dimensions, gsc://filters, gsc://compatibility.`,
     {
       siteUrl: siteUrlSchema,
       metrics: z.array(z.string()).optional().describe("Native: clicks, impressions, ctr, position. Calculated: ctrOpportunity, clicksPerImpression, impressionShare, clickShare."),
@@ -792,6 +807,7 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
         value: z.union([z.string(), z.number(), z.boolean()]),
       })).optional(),
       searchType: searchTypeSchema.prefault("web"),
+      scope: scopeSchema,
       dataState: dataStateSchema.prefault("all").describe("final=stable data, all=fresh daily data, hourly_all=fresh hourly data (use hour dimension)."),
       aggregationType: aggregationTypeSchema.prefault("auto").describe("Official GSC aggregation. byProperty is incompatible with page grouping/filtering and Discover/Google News. byNewsShowcasePanel requires discover/googleNews plus searchAppearance equals NEWS_SHOWCASE, and forbids page grouping/filtering or another searchAppearance filter."),
       datePreset: datePresetSchema.prefault("last28days"),
@@ -802,10 +818,10 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
       orderBy: z.enum(["clicks", "impressions", "ctr", "position", "ctrOpportunity", "clicksPerImpression", "impressionShare", "clickShare"]).prefault("clicks"),
       orderDirection: z.enum(["ASC", "DESC"]).prefault("DESC"),
       limit: limitSchema,
-      startRow: z.number().int().min(0).optional().describe("Optional 0-based row offset for explicit pagination."),
-      autoPaginate: z.boolean().prefault(false).describe("When true, omit rowLimit so the GSC client auto-paginates until exhaustion."),
+      startRow: z.number().int().min(0).optional().describe("0-based row offset."),
+      autoPaginate: z.boolean().prefault(false).describe("When true, ignore limit and fetch pages until exhaustion."),
     },
-    async ({ siteUrl, metrics, dimensions, filters, searchType, dataState, aggregationType, datePreset, dateRange, orderBy, orderDirection, limit, startRow, autoPaginate }) => {
+    async ({ siteUrl, metrics, dimensions, filters, searchType, scope, dataState, aggregationType, datePreset, dateRange, orderBy, orderDirection, limit, startRow, autoPaginate }) => {
       try {
         const startTime = Date.now();
         const resolvedSiteUrl = resolveSiteUrl(siteUrl, config);
@@ -815,6 +831,7 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
           dimensions,
           filters,
           searchType,
+          scope,
           datePreset,
           dateRange,
           orderBy,
@@ -847,6 +864,7 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
         }
 
         return ok({
+          ...(scope && { scope }),
           data,
           rowCount: data.length,
           responseAggregationType: response.responseAggregationType,
@@ -1080,13 +1098,14 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
               const rows = response.rows || [];
               const clicks = rows.reduce((sum, row) => sum + row.clicks, 0);
               const impressions = rows.reduce((sum, row) => sum + row.impressions, 0);
-              const weightedPosition = rows.reduce((sum, row) => sum + row.position * row.impressions, 0);
+              const positionMissing = rows.some((row) => typeof row.position !== "number");
+              const weightedPosition = rows.reduce((sum, row) => sum + (row.position ?? 0) * row.impressions, 0);
               return {
                 searchType: type,
                 clicks,
                 impressions,
                 ctr: impressions > 0 ? Math.round((clicks / impressions) * 10000) / 100 : 0,
-                position: impressions > 0 ? Math.round((weightedPosition / impressions) * 100) / 100 : 0,
+                position: positionMissing && impressions > 0 ? null : impressions > 0 ? Math.round((weightedPosition / impressions) * 100) / 100 : 0,
               };
             } catch (error) {
               return {
@@ -1732,6 +1751,7 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
       siteUrl: siteUrlSchema,
       dimension: comparisonDimensionSchema.prefault("query"),
       searchType: searchTypeSchema.prefault("web"),
+      scope: scopeSchema,
       datePreset: datePresetSchema.prefault("last28days"),
       currentDateRange: dateRangeSchema.optional().describe("Current period. Defaults to datePreset."),
       previousDateRange: dateRangeSchema.optional().describe("Previous period. Defaults to the immediately preceding period with the same length."),
@@ -1740,7 +1760,7 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
       minAbsClickDelta: z.number().min(0).prefault(0).describe("Filter out rows with smaller absolute click delta."),
       sortBy: z.enum(["clicksDelta", "impressionsDelta", "ctrDelta", "positionDelta"]).prefault("clicksDelta"),
     },
-    async ({ siteUrl, dimension, searchType, datePreset, currentDateRange, previousDateRange, limit, topN, minAbsClickDelta, sortBy }) => {
+    async ({ siteUrl, dimension, searchType, scope, datePreset, currentDateRange, previousDateRange, limit, topN, minAbsClickDelta, sortBy }) => {
       try {
         const resolvedSiteUrl = resolveSiteUrl(siteUrl, config);
         const currentRange = currentDateRange || resolveDatePreset(datePreset as GSCDatePreset);
@@ -1748,7 +1768,16 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
         validateDateRange(currentRange);
         validateDateRange(previousRange);
 
-        const validation = validateGSCQuerySelection([dimension as GSCDimensionKey], searchType as GSCSearchType, currentRange);
+        const validation = validateGSCQuerySelection([dimension as GSCDimensionKey], searchType as GSCSearchType, currentRange, scope);
+        if (scope === "generativeAi") {
+          const previousValidation = validateGSCQuerySelection([dimension as GSCDimensionKey], searchType as GSCSearchType, previousRange, scope);
+          validation.errors.push(...previousValidation.errors.filter((error) => !validation.errors.includes(error)));
+          validation.warnings.push(...previousValidation.warnings.filter((warning) => !validation.warnings.includes(warning)));
+          if (previousRange.startDate < GENERATIVE_AI_DATA_START_DATE && previousRange.endDate >= GENERATIVE_AI_DATA_START_DATE) {
+            validation.errors.push(`The previous period starts on ${previousRange.startDate}, before generative AI data begins on ${GENERATIVE_AI_DATA_START_DATE}. Every row would read as a gain. Choose periods that both start on or after that date.`);
+          }
+          if (sortBy === "positionDelta") validation.errors.push("sortBy 'positionDelta' is not available with scope 'generativeAi'. Use clicksDelta, impressionsDelta or ctrDelta.");
+        }
         if (validation.errors.length > 0) {
           return ok({ error: "Query validation failed", errors: validation.errors, warnings: validation.warnings });
         }
@@ -1759,6 +1788,7 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
           endDate: dateRange.endDate,
           dimensions: [dimension as GSCDimensionKey],
           type: searchType as GSCSearchType,
+          ...(scope && { scope }),
           dataState: "all" as const,
           rowLimit: limit,
         });
@@ -1832,6 +1862,7 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
           siteUrl: resolvedSiteUrl,
           dimension,
           searchType,
+          ...(scope && { scope }),
           currentRange,
           previousRange,
           fetchedRows: {
@@ -1839,8 +1870,8 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
             previous: previousRows.length,
           },
           totals: {
-            current: summarizeRows(currentRows),
-            previous: summarizeRows(previousRows),
+            current: summarizeRows(currentRows, scope !== "generativeAi"),
+            previous: summarizeRows(previousRows, scope !== "generativeAi"),
           },
           gains,
           losses,
@@ -1987,7 +2018,7 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
           const pageStats = pageMap.get(page) || { page, clicks: 0, impressions: 0, weightedPosition: 0 };
           pageStats.clicks += row.clicks;
           pageStats.impressions += row.impressions;
-          pageStats.weightedPosition += row.position * row.impressions;
+          pageStats.weightedPosition += (row.position ?? 0) * row.impressions;
           pageMap.set(page, pageStats);
           grouped.set(query, pageMap);
         }
@@ -2060,14 +2091,16 @@ Use gsc://metrics, gsc://dimensions, gsc://filters, and gsc://compatibility for 
     {
       dimensions: z.array(z.string()).optional().describe("Dimensions to validate."),
       searchType: searchTypeSchema.prefault("web"),
+      scope: scopeSchema,
       dateRange: z.object({ startDate: z.string(), endDate: z.string() }).optional(),
     },
-    async ({ dimensions, searchType, dateRange }) => {
+    async ({ dimensions, searchType, scope, dateRange }) => {
       try {
         const result = validateGSCQuerySelection(
           (dimensions ?? []) as import("./types.js").GSCDimensionKey[],
           searchType as GSCSearchType,
           dateRange,
+          scope,
         );
         return ok(result);
       } catch (e) { return formatMcpToolError(e); }

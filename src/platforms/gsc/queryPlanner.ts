@@ -15,12 +15,13 @@ import type {
   GSCSearchType,
   GSCDatePreset,
   GSCDateRange,
+  GSCScope,
 } from "./types.js";
 import { resolveDatePreset } from "./types.js";
 import { validateDimensions } from "./dimensionCatalog.js";
 import { buildFiltersFromParams } from "./filterCatalog.js";
 import { isCalculatedMetric } from "./calculatedMetrics.js";
-import { validateGSCQuerySelection } from "./compatibilityRules.js";
+import { GENERATIVE_AI_UNAVAILABLE_METRICS, validateGSCQuerySelection } from "./compatibilityRules.js";
 
 // ============================================
 // MAIN QUERY PLANNER
@@ -32,6 +33,7 @@ export function planGSCQuery(params: {
   dimensions?: string[];
   filters?: Array<{ field: string; operator: string; value: unknown }>;
   searchType?: string;
+  scope?: GSCScope;
   dateRange?: { startDate: string; endDate: string };
   datePreset?: string;
   orderBy?: string;
@@ -43,8 +45,19 @@ export function planGSCQuery(params: {
   const errors: string[] = [];
 
   // 1. Separate calculated vs native metrics
-  // GSC always returns all 4 metrics, so we just need to track which calculated ones to compute
-  const requestedMetrics = params.metrics || ["clicks", "impressions", "ctr", "position"];
+  const generativeAi = params.scope === "generativeAi";
+  const defaultMetrics = generativeAi ? ["clicks", "impressions", "ctr"] : ["clicks", "impressions", "ctr", "position"];
+  let requestedMetrics = params.metrics || defaultMetrics;
+  if (generativeAi) {
+    const unavailable = requestedMetrics.filter((metric) => GENERATIVE_AI_UNAVAILABLE_METRICS.has(metric));
+    if (unavailable.length > 0) {
+      warnings.push(`Metrics not available with scope 'generativeAi' were dropped: ${unavailable.join(", ")}.`);
+      requestedMetrics = requestedMetrics.filter((metric) => !GENERATIVE_AI_UNAVAILABLE_METRICS.has(metric));
+    }
+    if (params.orderBy && GENERATIVE_AI_UNAVAILABLE_METRICS.has(params.orderBy)) {
+      errors.push(`orderBy '${params.orderBy}' is not available with scope 'generativeAi'. Use clicks, impressions or ctr.`);
+    }
+  }
   const calculatedMetrics = requestedMetrics.filter(isCalculatedMetric);
 
   // 2. Validate and resolve dimensions
@@ -65,10 +78,15 @@ export function planGSCQuery(params: {
   }
 
   // 4. Validate compatibility
+  const gscFilters = params.filters
+    ? buildFiltersFromParams(params.filters)
+    : [];
   const validation = validateGSCQuerySelection(
     resolvedDimensions,
     searchType,
-    params.dateRange
+    params.dateRange ?? (params.datePreset ? resolveDatePreset(params.datePreset as GSCDatePreset) : undefined),
+    params.scope,
+    gscFilters.map((filter) => filter.dimension),
   );
   errors.push(...validation.errors);
   warnings.push(...validation.warnings);
@@ -83,17 +101,13 @@ export function planGSCQuery(params: {
     dateRange = resolveDatePreset("last28days");
   }
 
-  // 6. Build filters
-  const gscFilters = params.filters
-    ? buildFiltersFromParams(params.filters)
-    : [];
-
   // 7. Assemble request
   const request: GSCSearchAnalyticsRequest = {
     startDate: dateRange.startDate,
     endDate: dateRange.endDate,
     ...(resolvedDimensions.length > 0 && { dimensions: resolvedDimensions }),
     ...(searchType && { type: searchType }),
+    ...(params.scope && { scope: params.scope }),
     ...(gscFilters.length > 0 && {
       dimensionFilterGroups: [
         {

@@ -21,17 +21,33 @@ import {
   GSC_API_BASE,
   GSC_WEBMASTERS_API_BASE,
 } from "./types.js";
-import { MAX_API_RESPONSE_BYTES, readBoundedJson } from "../../core/http.js";
+import { MAX_API_RESPONSE_BYTES, MAX_SMALL_RESPONSE_BYTES, readBoundedJson } from "../../core/http.js";
 import { assertSiteAllowed, assertUrlSiteAllowed, siteIsAllowed } from "../../core/account-scope.js";
 
 export { GSCApiException } from "./types.js";
 
 type GoogleApiErrorBody = {
   error?: {
-    message?: string;
-    status?: string;
+    status?: unknown;
+    errors?: Array<{ reason?: unknown }>;
   };
 };
+
+/**
+ * Google's error status and first reason code, such as INTERNAL or
+ * backendError, say why a call failed. Only values shaped like a code are
+ * kept: the free-text message can echo the request and is never read.
+ */
+async function googleErrorReason(response: Response): Promise<{ googleStatus?: string; reason?: string }> {
+  try {
+    const body = await readBoundedJson<GoogleApiErrorBody>(response, MAX_SMALL_RESPONSE_BYTES, "GSC API error");
+    if (typeof body !== "object" || body === null) return {};
+    const code = (value: unknown) => (typeof value === "string" && /^[A-Za-z_]{1,64}$/.test(value) ? value : undefined);
+    return { googleStatus: code(body.error?.status), reason: code(body.error?.errors?.[0]?.reason) };
+  } catch {
+    return {};
+  }
+}
 
 function gscRouteClass(rawUrl: string): string {
   try {
@@ -75,18 +91,42 @@ const GSC_SINGLE_REQUEST_TIMEOUT_MS = 90_000;
 export class GSCClient {
   private accessToken: string;
   private readonly allowedSiteUrls?: readonly string[];
+  private readonly renew?: () => Promise<string>;
 
-  /** The access token comes from the caller; this server runs no OAuth browser flow. */
-  constructor(accessToken: string, allowedSiteUrls?: readonly string[]) {
+  /**
+   * The access token comes from the caller; this server runs no OAuth browser
+   * flow. `renew`, when given, returns a new token after Google answers 401.
+   */
+  constructor(accessToken: string, allowedSiteUrls?: readonly string[], renew?: () => Promise<string>) {
     this.accessToken = accessToken;
     this.allowedSiteUrls = allowedSiteUrls;
+    this.renew = renew;
   }
 
   // ============================================
   // PRIVATE METHODS
   // ============================================
 
+  /**
+   * Send one request, and once more with a new access token when Google
+   * answers 401. A cached token can be revoked before it expires. A refusal
+   * from the token endpoint is a different error class and is never retried.
+   */
   private async request<T>(
+    url: string,
+    options: RequestInit = {},
+    timeoutMs: number = GSC_SINGLE_REQUEST_TIMEOUT_MS,
+  ): Promise<T> {
+    try {
+      return await this.requestOnce<T>(url, options, timeoutMs);
+    } catch (error) {
+      if (!this.renew || !(error instanceof GSCApiException) || error.code !== 401) throw error;
+      this.accessToken = await this.renew();
+      return this.requestOnce<T>(url, options, timeoutMs);
+    }
+  }
+
+  private async requestOnce<T>(
     url: string,
     options: RequestInit = {},
     timeoutMs: number = GSC_SINGLE_REQUEST_TIMEOUT_MS,
@@ -112,15 +152,16 @@ export class GSCClient {
       });
 
       if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
         const failure = codeOwnedApiFailure(response.status);
+        const reason = await googleErrorReason(response);
         console.error("[GSCClient] API error", {
           status: response.status,
           route: gscRouteClass(url),
+          ...reason,
         });
 
         throw new GSCApiException(
-          failure.message,
+          reason.reason ? `${failure.message.replace(/\.$/, "")} (${reason.reason}).` : failure.message,
           response.status,
           failure.status,
         );

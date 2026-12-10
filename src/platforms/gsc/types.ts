@@ -61,6 +61,8 @@ export type GSCDimensionKey =
 
 export type GSCAggregationType = "auto" | "byPage" | "byProperty" | "byNewsShowcasePanel";
 
+export type GSCScope = "overall" | "generativeAi";
+
 // ============================================
 // AUTHENTICATION TYPES
 // ============================================
@@ -109,6 +111,7 @@ export interface GSCSearchAnalyticsRequest {
   endDate: string;   // YYYY-MM-DD
   dimensions?: GSCDimensionKey[];
   type?: GSCSearchType;
+  scope?: GSCScope;
   dimensionFilterGroups?: Array<{
     groupType: "and";
     filters: GSCSearchAnalyticsFilter[];
@@ -133,7 +136,7 @@ export interface GSCSearchAnalyticsRow {
   clicks: number;
   impressions: number;
   ctr: number;       // 0.0 - 1.0 from API
-  position: number;  // 1-based average position
+  position?: number;
 }
 
 export interface GSCSearchAnalyticsResponse {
@@ -366,7 +369,6 @@ export function resolveDatePreset(preset: GSCDatePreset): GSCDateRange {
 
 /**
  * Flatten a GSC Search Analytics response into GSCInsightRow[]
- * Maps dimension keys to column names and includes all 4 metrics
  */
 export function flattenSearchAnalyticsResponse(
   response: GSCSearchAnalyticsResponse,
@@ -386,11 +388,10 @@ export function flattenSearchAnalyticsResponse(
       }
     }
 
-    // Always include all 4 metrics
     flat.clicks = row.clicks;
     flat.impressions = row.impressions;
     flat.ctr = Math.round(row.ctr * 10000) / 100; // Convert 0.0-1.0 to 0-100%
-    flat.position = Math.round(row.position * 100) / 100;
+    flat.position = typeof row.position === "number" ? Math.round(row.position * 100) / 100 : null;
 
     return flat;
   });

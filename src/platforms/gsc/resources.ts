@@ -9,6 +9,7 @@ import { GSC_CALCULATED_METRIC_DEFINITIONS } from "./calculatedMetrics.js";
 import { GSC_DIMENSION_CATALOG } from "./dimensionCatalog.js";
 import { GSC_FILTER_CATALOG } from "./filterCatalog.js";
 import { GSC_OAUTH_SCOPE } from "./types.js";
+import { GENERATIVE_AI_DATA_START_DATE, GENERATIVE_AI_SCOPE_SEARCH_TYPES, GENERATIVE_AI_UNAVAILABLE_METRICS, GENERATIVE_AI_UNSUPPORTED_DIMENSIONS } from "./compatibilityRules.js";
 
 const GSC_MANIFEST = {
   platform: "google-search-console",
@@ -25,14 +26,14 @@ const GSC_MANIFEST = {
     { name: "gsc_health_check", category: "diagnostics", description: "Verify auth, visible sites, default property, permissions, and warnings." },
     { name: "gsc_list_sites", category: "properties", description: "List visible Search Console properties." },
     { name: "gsc_get_site", category: "properties", description: "Get one property and its exact permission level." },
-    { name: "gsc_query_search_analytics", category: "analytics", description: "Query clicks, impressions, CTR, and position across supported dimensions." },
+    { name: "gsc_query_search_analytics", category: "analytics", description: "Query clicks, impressions, CTR, and position across supported dimensions; scope generativeAi reads AI Overviews and AI Mode performance." },
     { name: "gsc_get_data_freshness", category: "analytics", description: "Find the latest recent date with Search Analytics data." },
     { name: "gsc_monitor_indexation_freshness", category: "monitoring", description: "Monitor Search Analytics freshness, sitemap indexation totals, and optional small URL Inspection samples." },
     { name: "gsc_track_sitemap_deltas", category: "sitemaps", description: "Compare current sitemap counts/statuses to an agent-provided baseline snapshot." },
     { name: "gsc_analyze_search_appearance_trends", category: "analytics", description: "Trend structured data/rich result visibility via searchAppearance when available." },
     { name: "gsc_plan_large_site_sampling", category: "planning", description: "Build a large-site URL Inspection sampling plan from sitemaps and page analytics." },
     { name: "gsc_indexation_watchlist", category: "indexing", description: "Inspect up to 10 watchlist URLs and classify alert/review/ok indexation status." },
-    { name: "gsc_find_losses_gains", category: "analytics", description: "Compare query/page performance between two periods." },
+    { name: "gsc_find_losses_gains", category: "analytics", description: "Compare query/page performance between two periods, overall or inside generative AI features." },
     { name: "gsc_cluster_queries", category: "analytics", description: "Cluster queries by brand, question intent, category, and tokens." },
     { name: "gsc_detect_cannibalization", category: "analytics", description: "Detect queries where multiple pages compete." },
     { name: "gsc_inspect_url", category: "indexing", description: "Inspect one URL for indexing, mobile usability, AMP, and rich result status." },
@@ -41,7 +42,7 @@ const GSC_MANIFEST = {
     { name: "gsc_get_sitemap", category: "sitemaps", description: "Get one submitted sitemap by feed path." },
     { name: "gsc_get_sitemap_health", category: "sitemaps", description: "Summarize sitemap status, warnings, errors, submitted, and indexed counts." },
     { name: "gsc_compare_search_types", category: "analytics", description: "Compare web, image, video, news, Discover, and Google News performance." },
-    { name: "gsc_validate_query", category: "planning", description: "Validate dimensions/search type/date compatibility." },
+    { name: "gsc_validate_query", category: "planning", description: "Validate dimensions/search type/scope/date compatibility." },
   ],
   resources: [
     "gsc://manifest",
@@ -69,6 +70,15 @@ const GSC_RECIPES = [
     steps: [
       { tool: "gsc_find_losses_gains", args: { dimension: "query", datePreset: "last28days", topN: 25 } },
       { tool: "gsc_find_losses_gains", args: { dimension: "page", datePreset: "last28days", topN: 25 } },
+    ],
+  },
+  {
+    name: "ai-overviews-visibility",
+    goal: "Measure how the site performs inside AI Overviews and AI Mode, and which queries and pages win or lose there.",
+    steps: [
+      { tool: "gsc_query_search_analytics", args: { scope: "generativeAi", dimensions: ["date"], datePreset: "last3months" } },
+      { tool: "gsc_query_search_analytics", args: { scope: "generativeAi", dimensions: ["page"], datePreset: "last28days", limit: 100 } },
+      { tool: "gsc_find_losses_gains", args: { scope: "generativeAi", dimension: "page", datePreset: "last28days", topN: 25 } },
     ],
   },
   {
@@ -212,6 +222,20 @@ export function registerGSCResources(server: McpServer): void {
         dimensions: ["query", "page", "country", "device", "date", "hour", "searchAppearance"],
         searchTypes: ["web", "image", "video", "news", "discover", "googleNews"],
         queryDimensionUnsupportedFor: ["discover", "googleNews"],
+        scopes: {
+          overall: "Default. Every result, generative AI features included.",
+          generativeAi: {
+            description: "Performance inside Google's generative AI features only: AI Overviews and AI Mode on Search, generative AI features in Discover. Reported as one total, not split by feature.",
+            searchTypes: [...GENERATIVE_AI_SCOPE_SEARCH_TYPES],
+            dataStartDate: GENERATIVE_AI_DATA_START_DATE,
+            metrics: ["clicks", "impressions", "ctr"],
+            dimensions: ["date", "page", "country", "device"],
+            filters: ["page", "country", "device"],
+            unsupportedDimensions: [...GENERATIVE_AI_UNSUPPORTED_DIMENSIONS],
+            unavailableMetrics: [...GENERATIVE_AI_UNAVAILABLE_METRICS],
+            tools: ["gsc_query_search_analytics", "gsc_find_losses_gains", "gsc_validate_query"],
+          },
+        },
         dataStates: ["final", "all", "hourly_all"],
         aggregationTypes: ["auto", "byPage", "byProperty", "byNewsShowcasePanel"],
         aggregationRules: {
