@@ -8,6 +8,7 @@
 - Add the `ai-overviews-visibility` recipe and document the scope in `gsc://compatibility`.
 - API errors name Google's reason code, such as `backendError`. Google's message text is still never read or logged.
 - Renew the access token once and retry when Google answers 401, including when a static `GSC_ACCESS_TOKEN` is refused and refresh credentials are set. Renew it five minutes before expiry instead of one.
+- Update the lockfile to `hono` 4.13.24, `@hono/node-server` 2.1.11 and `cross-spawn` 7.1.2, which fix the advisories GHSA-ghv9-86vm-4v8m, GHSA-jpvv-r467-5p4w and GHSA-4m76-xfj5-7975 among others. `npm audit --omit=dev` reports no vulnerability again.
 
 ## 2.1.2 - 2026-11-08 - Maintainer metadata update
 - List the getmcpads team as maintainer in `package.json`, the README and `SOURCE_SYNC.md`.
