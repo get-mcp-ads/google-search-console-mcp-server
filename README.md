@@ -1,6 +1,8 @@
 <div align="center">
 
 # Google Search Console MCP server
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-get-mcp-ads-google-search-console-mcp-server-74577134/badge.svg)](https://www.tensorblock.co/mcp/servers/github-get-mcp-ads-google-search-console-mcp-server-74577134)
+
 
 ### Bring your search performance into the conversation.
 
